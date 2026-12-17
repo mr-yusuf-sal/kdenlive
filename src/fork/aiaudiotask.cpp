@@ -7,23 +7,32 @@
 #include "aiaudiotask.h"
 
 #include "bin/bin.h"
+#include "bin/clipcreator.hpp"
 #include "bin/projectclip.h"
 #include "bin/projectfolder.h"
 #include "bin/projectitemmodel.h"
 #include "core.h"
 #include "kdenlivesettings.h"
 #include "mainwindow.h"
+#include "project/projectmanager.h"
 #include "timeline2/view/timelinecontroller.h"
 #include "timeline2/view/timelinewidget.h"
+#include "xml/xml.hpp"
 
 #include <KConfigGroup>
+#include <KMessageBox>
 #include <KMessageWidget>
 #include <KSharedConfig>
 
+#include <QAbstractItemView>
+#include <QAbstractProxyModel>
 #include <QAction>
 #include <QDir>
+#include <QDomDocument>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QGraphicsOpacityEffect>
 #include <QIcon>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -31,8 +40,12 @@
 #include <QMutex>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QPropertyAnimation>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QTimer>
+
+#include <cmath>
 
 // One AI job at a time: they all want the same GPU.
 static QMutex s_gpuMutex;
@@ -114,21 +127,27 @@ AiAudioTask::AiAudioTask(const ObjectId &owner, Mode mode, int target, int in, i
     switch (mode) {
     case Denoise:
         m_description = QStringLiteral("AI ses: gürültü temizleme");
+        m_doing = QStringLiteral("gürültü temizleniyor");
         break;
     case TwoStems:
         m_description = QStringLiteral("AI ses: vokal / müzik ayırma");
+        m_doing = QStringLiteral("vokal ve müzik ayrılıyor");
         break;
     case FourStems:
         m_description = QStringLiteral("AI ses: 4 parçaya ayırma");
+        m_doing = QStringLiteral("4 parçaya ayrılıyor");
         break;
     case Subtitles:
         m_description = QStringLiteral("AI ses: altyazı");
+        m_doing = QStringLiteral("altyazı çıkarılıyor");
         break;
     case Declick:
         m_description = QStringLiteral("AI ses: tık ve nefes azaltma");
+        m_doing = QStringLiteral("tık ve nefes azaltılıyor");
         break;
     case Loudness:
         m_description = QStringLiteral("AI ses: ses seviyesi %1 LUFS").arg(target);
+        m_doing = QStringLiteral("ses seviyesi eşitleniyor");
         break;
     }
 }
@@ -216,27 +235,223 @@ void AiAudioTask::start(Mode mode, int target)
     }
 }
 
-void AiAudioTask::setProgress(int value)
+// The status bar's job message, with its own small progress bar. Any thread.
+static void showStatus(const QString &text, MessageType type, int progress)
+{
+    QMetaObject::invokeMethod(pCore.get(), [text, type, progress]() { pCore->displayMessage(text, type, progress); }, Qt::QueuedConnection);
+}
+
+void AiAudioTask::setProgress(int value, bool estimated)
 {
     value = qBound(0, value, 100);
-    if (value != m_progress) {
-        m_progress = value;
-        if (m_clipPointer) {
-            QMetaObject::invokeMethod(m_clipPointer, "updateJobProgress");
+    if (value == m_progress) {
+        return;
+    }
+    m_progress = value;
+    if (m_clipPointer) {
+        // The bar on the clip in the bin, and the job list on the clip monitor (with its cancel button)
+        QMetaObject::invokeMethod(m_clipPointer, "updateJobProgress");
+    }
+    if (value < 100) {
+        QString text = QStringLiteral("AI ses: %1…").arg(m_doing);
+        if (!estimated) {
+            text.append(QStringLiteral(" %%1").arg(value));
         }
+        showStatus(text, ProcessingJobMessage, value);
     }
 }
 
 void AiAudioTask::fail(const QString &message)
 {
     if (m_isCanceled) {
+        showStatus(QStringLiteral("AI ses: iptal edildi."), OperationCompletedMessage, 100);
         return;
     }
-    QMetaObject::invokeMethod(pCore.get(), "displayBinLogMessage", Qt::QueuedConnection, Q_ARG(QString, message), Q_ARG(int, int(KMessageWidget::Warning)),
-                              Q_ARG(QString, m_log.right(6000)));
+    // The tool's last words, under the message
+    static const QRegularExpression lineBreak(QStringLiteral("[\\r\\n]+"));
+    QStringList lines;
+    const QStringList all = m_log.split(lineBreak, Qt::SkipEmptyParts);
+    for (auto it = all.crbegin(); it != all.crend() && lines.size() < 3; ++it) {
+        const QString line = it->trimmed();
+        if (!line.isEmpty() && !line.startsWith(QLatin1String("> "))) {
+            lines.prepend(line.size() > 160 ? line.left(160) + QStringLiteral("…") : line);
+        }
+    }
+    QString text = message.toHtmlEscaped();
+    if (!lines.isEmpty()) {
+        text.append(QStringLiteral("<br/><small>%1</small>").arg(lines.join(QLatin1Char('\n')).toHtmlEscaped().replace(QLatin1Char('\n'), QLatin1String("<br/>"))));
+    }
+    const QString log = m_log.right(6000);
+    QMetaObject::invokeMethod(
+        pCore.get(),
+        [message, text, log]() {
+            // First the job message leaves the status bar, then the error takes its place
+            pCore->displayMessage(message, ProcessingJobMessage, 100);
+            pCore->displayMessage(message, ErrorMessage);
+            auto *showLog = new QAction(QIcon::fromTheme(QStringLiteral("text-x-log")), QStringLiteral("Günlüğü göster"), pCore->window());
+            QObject::connect(showLog, &QAction::triggered, pCore->window(),
+                             [log]() { KMessageBox::error(pCore->window(), log.toHtmlEscaped().replace(QLatin1Char('\n'), QLatin1String("<br/>")), QStringLiteral("AI ses günlüğü")); });
+            Q_EMIT pCore->displayBinMessage(text, int(KMessageWidget::Error), {showLog}, true);
+        },
+        Qt::QueuedConnection);
 }
 
-bool AiAudioTask::runProcess(const QString &program, const QStringList &args, int from, int to, double durationSeconds)
+// A short flash over a clip in the bin, when the open view shows it.
+static void flashClip(const QString &binId)
+{
+    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
+    if (!clip || !pCore->bin()) {
+        return;
+    }
+    const QModelIndex source = pCore->projectItemModel()->getIndexFromItem(clip);
+    const QList<QAbstractItemView *> views = pCore->bin()->findChildren<QAbstractItemView *>();
+    for (QAbstractItemView *view : views) {
+        auto *proxy = qobject_cast<QAbstractProxyModel *>(view->model());
+        if (!proxy || proxy->sourceModel() != pCore->projectItemModel().get() || !view->isVisible()) {
+            continue;
+        }
+        const QModelIndex index = proxy->mapFromSource(source);
+        if (!index.isValid()) {
+            continue;
+        }
+        view->scrollTo(index, QAbstractItemView::EnsureVisible);
+        const QRect rect = view->visualRect(index).intersected(view->viewport()->rect());
+        if (rect.width() < 4 || rect.height() < 4) {
+            continue;
+        }
+        auto *flash = new QWidget(view->viewport());
+        flash->setAttribute(Qt::WA_TransparentForMouseEvents);
+        flash->setAutoFillBackground(true);
+        QPalette palette = flash->palette();
+        QColor colour = view->palette().color(QPalette::Highlight);
+        colour.setAlpha(150);
+        palette.setColor(QPalette::Window, colour);
+        flash->setPalette(palette);
+        flash->setGeometry(rect);
+        auto *effect = new QGraphicsOpacityEffect(flash);
+        flash->setGraphicsEffect(effect);
+        auto *fade = new QPropertyAnimation(effect, "opacity", flash);
+        fade->setDuration(1800);
+        fade->setKeyValueAt(0, 1.0);
+        fade->setKeyValueAt(0.25, 0.3);
+        fade->setKeyValueAt(0.5, 1.0);
+        fade->setKeyValueAt(1, 0.0);
+        QObject::connect(fade, &QPropertyAnimation::finished, flash, &QObject::deleteLater);
+        flash->show();
+        fade->start();
+    }
+}
+
+// The "done" message in the bin, with its buttons. Main thread.
+static void showDone(const QString &text, const QString &sourceId, const QStringList &newIds, bool offerReplace)
+{
+    if (!pCore->window() || newIds.isEmpty()) {
+        return;
+    }
+    QList<QAction *> actions;
+    const QString first = newIds.first();
+    auto *show = new QAction(QIcon::fromTheme(QStringLiteral("edit-find")), QStringLiteral("Göster"), pCore->window());
+    QObject::connect(show, &QAction::triggered, pCore->window(), [text, sourceId, newIds, offerReplace, first]() {
+        if (!pCore->projectItemModel()->getClipByBinID(first)) {
+            pCore->displayMessage(QStringLiteral("AI ses: bu klip artık proje kutusunda yok."), ErrorMessage);
+            return;
+        }
+        pCore->bin()->selectClipById(first);
+        QTimer::singleShot(250, pCore->window(), [newIds]() {
+            for (const QString &id : newIds) {
+                flashClip(id);
+            }
+        });
+        // The bin closes its message on any button: put it back, "replace" is still wanted after a listen
+        QTimer::singleShot(700, pCore->window(), [text, sourceId, newIds, offerReplace]() { showDone(text, sourceId, newIds, offerReplace); });
+    });
+    actions << show;
+    if (offerReplace) {
+        auto *replace = new QAction(QIcon::fromTheme(QStringLiteral("edit-find-replace")), QStringLiteral("Zaman çizelgesinde değiştir"), pCore->window());
+        QObject::connect(replace, &QAction::triggered, pCore->window(), [sourceId, first]() {
+            auto source = pCore->projectItemModel()->getClipByBinID(sourceId);
+            if (!source || !pCore->projectItemModel()->getClipByBinID(first)) {
+                pCore->displayMessage(QStringLiteral("AI ses: klip artık proje kutusunda yok."), ErrorMessage);
+                return;
+            }
+            if (source->timelineInstances().isEmpty()) {
+                pCore->displayMessage(QStringLiteral("AI ses: \"%1\" açık zaman çizelgesinde kullanılmıyor.").arg(source->clipName()), ErrorMessage);
+                return;
+            }
+            // The sound of every use of the source clip in the open sequence, as one undo step
+            pCore->projectManager()->replaceTimelineInstances(sourceId, first, true, false);
+        });
+        actions << replace;
+    }
+    Q_EMIT pCore->displayBinMessage(text, int(KMessageWidget::Positive), actions, true);
+}
+
+// The result files into the bin: in the source clip's folder, named after it (so they sort next to it),
+// one undo step. Then the "done" message. Main thread.
+static void addResults(const QString &sourceId, const QString &folderId, const QList<std::pair<QString, QString>> &results, const QString &doneText,
+                       bool offerReplace)
+{
+    auto model = pCore->projectItemModel();
+    if (!model || !pCore->bin()) {
+        return;
+    }
+    const QString folder = model->getFolderByBinId(folderId) ? folderId : QStringLiteral("-1");
+    struct State
+    {
+        QStringList ready;
+        int answers{0};
+        int requested{-1};
+    };
+    auto state = std::make_shared<State>();
+    auto announce = [state, sourceId, doneText, offerReplace]() {
+        if (state->requested < 0 || state->answers < state->requested || state->ready.isEmpty()) {
+            return;
+        }
+        state->requested = -1;
+        // Like a stock clip job: the new clip is selected when the source still is
+        auto selected = pCore->bin()->getFirstSelectedClip();
+        if (selected && selected->clipId() == sourceId) {
+            pCore->bin()->selectClipById(state->ready.first());
+        }
+        const QStringList ids = state->ready;
+        QTimer::singleShot(300, pCore->window(), [ids]() {
+            for (const QString &id : ids) {
+                flashClip(id);
+            }
+        });
+        showDone(doneText, sourceId, ids, offerReplace && ids.size() == 1);
+    };
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    int requested = 0;
+    for (const auto &result : results) {
+        QDomDocument xml = ClipCreator::getXmlFromUrl(result.first);
+        if (xml.isNull()) {
+            continue;
+        }
+        QDomElement producer = xml.documentElement();
+        Xml::addXmlProperties(producer, std::unordered_map<QString, QString>{{QStringLiteral("kdenlive:clipname"), result.second}});
+        QString id;
+        if (model->requestAddBinClip(id, producer, folder, undo, redo, [state, announce](const QString &binId) {
+                state->answers++;
+                if (!binId.isEmpty() && binId != QLatin1String("-1")) {
+                    state->ready << binId;
+                }
+                announce();
+            })) {
+            requested++;
+        }
+    }
+    if (requested == 0) {
+        pCore->displayMessage(QStringLiteral("AI ses: sonuç proje kutusuna eklenemedi."), ErrorMessage);
+        return;
+    }
+    pCore->pushUndo(undo, redo, QStringLiteral("AI ses: klip ekle"));
+    state->requested = requested;
+    announce();
+}
+
+bool AiAudioTask::runProcess(const QString &program, const QStringList &args, int from, int to, double durationSeconds, double estimateSeconds)
 {
     QProcess process;
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
@@ -261,6 +476,9 @@ bool AiAudioTask::runProcess(const QString &program, const QStringList &args, in
     static const QRegularExpression percent(QStringLiteral(R"((\d{1,3})%\|)"));
     static const QRegularExpression ours(QStringLiteral(R"(PROGRESS (\d{1,3}))"));
     static const QRegularExpression ffmpegTime(QStringLiteral(R"(time=(\d+):(\d+):(\d+(?:\.\d+)?))"));
+    bool reported = false;
+    QElapsedTimer clock;
+    clock.start();
     auto readOutput = [&]() {
         const QString text = QString::fromUtf8(process.readAll());
         if (text.isEmpty()) {
@@ -283,6 +501,7 @@ bool AiAudioTask::runProcess(const QString &program, const QStringList &args, in
             }
         }
         if (value >= 0) {
+            reported = true;
             setProgress(from + (to - from) * qMin(value, 100) / 100);
         }
     };
@@ -291,6 +510,11 @@ bool AiAudioTask::runProcess(const QString &program, const QStringList &args, in
             break;
         }
         readOutput();
+        if (!reported && estimateSeconds > 0) {
+            // A silent tool: the bar follows the clock, fast at first, and stops short of the end
+            const double part = 1.0 - std::exp(-(clock.elapsed() / 1000.0) / estimateSeconds);
+            setProgress(from + int((to - from) * 0.95 * part), true);
+        }
         if (m_isCanceled) {
             process.kill();
             process.waitForFinished(5000);
@@ -318,13 +542,13 @@ void AiAudioTask::run()
         return;
     }
     QMutexLocker lock(&m_runMutex);
-    m_running = true;
     auto binClip = pCore->projectItemModel()->getClipByBinID(QString::number(m_owner.itemId));
     if (!binClip) {
         return;
     }
     m_clipPointer = binClip.get();
     const QString source = binClip->url();
+    const QString clipName = binClip->clipName();
     const QString folderId = binClip->parent()->clipId();
     const QString clipId = QString::number(m_owner.itemId);
     const double fps = pCore->getCurrentFps();
@@ -334,16 +558,21 @@ void AiAudioTask::run()
         fail(QStringLiteral("AI ses: bu klibin dosyası yok."));
         return;
     }
-    // Wait for the GPU
-    while (!s_gpuMutex.tryLock(300)) {
+    // Wait for the GPU. Until then the job is "pending": the clip shows the pause mark, not a bar.
+    for (bool told = false; !s_gpuMutex.tryLock(300);) {
         if (m_isCanceled) {
             return;
+        }
+        if (!told) {
+            told = true;
+            showStatus(QStringLiteral("AI ses: sırada bekliyor (%1)…").arg(clipName), InformationMessage, -1);
         }
     }
     struct Unlock
     {
         ~Unlock() { s_gpuMutex.unlock(); }
     } unlock;
+    m_running = true;
     setProgress(0);
 
     const QString scripts = venvPath() + QStringLiteral("/Scripts/");
@@ -376,7 +605,10 @@ void AiAudioTask::run()
     setProgress(8);
 
     // 2. The tool
-    QStringList results;
+    // Each result: its file, and the name of its clip in the bin ("original — temiz")
+    QList<std::pair<QString, QString>> results;
+    QString done;
+    auto named = [&clipName](const QString &what) { return QStringLiteral("%1 — %2").arg(clipName, what); };
     const QString outDir = tmp.filePath(QStringLiteral("out"));
     QDir().mkpath(outDir);
     if (m_mode == Denoise) {
@@ -402,7 +634,8 @@ void AiAudioTask::run()
                 }
             }
         }
-        if (!runProcess(scripts + QStringLiteral("deepFilter.exe"), {source, QStringLiteral("-o"), outDir}, 10, 98)) {
+        // deepFilter prints no progress: a few seconds to load the model, then far faster than real time
+        if (!runProcess(scripts + QStringLiteral("deepFilter.exe"), {source, QStringLiteral("-o"), outDir}, 10, 98, 0, 4.0 + duration * 0.08)) {
             fail(QStringLiteral("AI ses: DeepFilterNet başarısız oldu."));
             return;
         }
@@ -413,8 +646,9 @@ void AiAudioTask::run()
         }
         const QString target = freePath(targetDir, base + QStringLiteral("-temiz"), QStringLiteral(".wav"));
         if (QFile::copy(QDir(outDir).absoluteFilePath(made.first()), target)) {
-            results << target;
+            results.append({target, named(QStringLiteral("temiz"))});
         }
+        done = QStringLiteral("Gürültü temizlendi: %1 (temiz)").arg(clipName);
     } else if (m_mode == Declick) {
         // Clicks and mouth noise are short impulses: adeclick rebuilds them from their surroundings.
         // Breaths are not cut out (that sounds chopped): below the threshold the level drops by about
@@ -429,8 +663,9 @@ void AiAudioTask::run()
         }
         const QString target = freePath(targetDir, base + QStringLiteral("-tiksiz"), QStringLiteral(".wav"));
         if (QFile::copy(made, target)) {
-            results << target;
+            results.append({target, named(QStringLiteral("tıksız"))});
         }
+        done = QStringLiteral("Tık ve nefes azaltıldı: %1 (tıksız)").arg(clipName);
     } else if (m_mode == Loudness) {
         // Two passes: measure, then correct with the measured values (linear gain where the peak allows it)
         const QString goal = QStringLiteral("loudnorm=I=%1:TP=-1.5:LRA=11").arg(m_target);
@@ -515,9 +750,12 @@ void AiAudioTask::run()
             }
         }
         const QString target = freePath(targetDir, QStringLiteral("%1-lufs%2").arg(base).arg(-m_target), QStringLiteral(".wav"));
+        // A real minus sign, as loudness is written
+        const QString level = QStringLiteral("−%1 LUFS").arg(-m_target);
         if (QFile::copy(made, target)) {
-            results << target;
+            results.append({target, named(level)});
         }
+        done = QStringLiteral("Ses seviyesi eşitlendi: %1 (%2)").arg(clipName, level);
     } else if (m_mode == TwoStems || m_mode == FourStems) {
         QStringList args = {QStringLiteral("-n"), QStringLiteral("htdemucs"), QStringLiteral("-o"), outDir};
         if (m_mode == TwoStems) {
@@ -534,14 +772,27 @@ void AiAudioTask::run()
                                               {QStringLiteral("drums"), QStringLiteral("davul")},
                                               {QStringLiteral("bass"), QStringLiteral("bas")},
                                               {QStringLiteral("other"), QStringLiteral("diger")}};
-        const QStringList made = stems.entryList({QStringLiteral("*.wav")}, QDir::Files);
-        for (const QString &file : made) {
+        const QMap<QString, QString> labels = {{QStringLiteral("vocals"), QStringLiteral("vokal")},
+                                               {QStringLiteral("no_vocals"), QStringLiteral("müzik")},
+                                               {QStringLiteral("drums"), QStringLiteral("davul")},
+                                               {QStringLiteral("bass"), QStringLiteral("bas")},
+                                               {QStringLiteral("other"), QStringLiteral("diğer")}};
+        // The vocals first: "Göster" opens the first one
+        QStringList made = stems.entryList({QStringLiteral("*.wav")}, QDir::Files);
+        if (made.removeOne(QStringLiteral("vocals.wav"))) {
+            made.prepend(QStringLiteral("vocals.wav"));
+        }
+        QStringList parts;
+        for (const QString &file : std::as_const(made)) {
             const QString stem = QFileInfo(file).completeBaseName();
             const QString target = freePath(targetDir, base + QLatin1Char('-') + names.value(stem, stem), QStringLiteral(".wav"));
             if (QFile::copy(stems.absoluteFilePath(file), target)) {
-                results << target;
+                results.append({target, named(labels.value(stem, stem))});
+                parts << labels.value(stem, stem);
             }
         }
+        done = QStringLiteral("%1: %2 (%3)").arg(m_mode == TwoStems ? QStringLiteral("Vokal ve müzik ayrıldı") : QStringLiteral("4 parçaya ayrıldı"), clipName,
+                                               parts.join(QStringLiteral(", ")));
         if (results.isEmpty()) {
             fail(QStringLiteral("AI ses: Demucs dosya üretmedi."));
             return;
@@ -570,8 +821,10 @@ void AiAudioTask::run()
         // Offer it to the timeline through the stock import dialog (offset, track, encoding)
         QMetaObject::invokeMethod(
             pCore.get(),
-            [target]() {
-                pCore->displayBinMessage(QStringLiteral("AI ses: altyazı yazıldı: %1").arg(QDir::toNativeSeparators(target)), int(KMessageWidget::Information));
+            [target, clipName]() {
+                pCore->displayMessage(QStringLiteral("AI ses: altyazı çıkarıldı."), OperationCompletedMessage, 100);
+                Q_EMIT pCore->displayBinMessage(QStringLiteral("Altyazı çıkarıldı: %1 (altyazı)<br/><small>%2</small>").arg(clipName.toHtmlEscaped(), QDir::toNativeSeparators(target).toHtmlEscaped()),
+                                                int(KMessageWidget::Positive), {}, true);
                 if (pCore->window() && pCore->window()->getCurrentTimeline()) {
                     pCore->window()->getCurrentTimeline()->controller()->importSubtitle(target);
                 }
@@ -584,9 +837,15 @@ void AiAudioTask::run()
         fail(QStringLiteral("AI ses: sonuç dosyası yazılamadı."));
         return;
     }
-    // 3. Into the bin, next to the source clip (an undoable bin operation)
-    for (const QString &path : std::as_const(results)) {
-        QMetaObject::invokeMethod(pCore->bin(), "addProjectClipInFolder", Qt::QueuedConnection, Q_ARG(QString, path), Q_ARG(QString, clipId),
-                                  Q_ARG(QString, folderId), Q_ARG(QString, QStringLiteral("aiaudio")));
-    }
+    // 3. Into the bin, next to the source clip, and the message with its buttons.
+    // "Replace in the timeline" only where one result stands for the whole clip: not for stems, not for a zone.
+    const bool offerReplace = results.size() == 1 && m_inPoint < 0 && (m_mode == Denoise || m_mode == Declick || m_mode == Loudness);
+    const QString finished = QStringLiteral("AI ses: %1").arg(done.left(done.indexOf(QLatin1Char(':'))).toLower());
+    QMetaObject::invokeMethod(
+        pCore.get(),
+        [clipId, folderId, results, done, finished, offerReplace]() {
+            pCore->displayMessage(finished + QLatin1Char('.'), OperationCompletedMessage, 100);
+            addResults(clipId, folderId, results, done.toHtmlEscaped(), offerReplace);
+        },
+        Qt::QueuedConnection);
 }

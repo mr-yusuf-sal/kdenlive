@@ -46,9 +46,16 @@ private:
     int m_outPoint;
     QObject *m_clipPointer{nullptr};
     QString m_log;
+    /** @brief What the job is doing, for the status bar: "gürültü temizleniyor". */
+    QString m_doing;
 
-    /** @brief Runs a program to its end. Progress read from its output is mapped to from..to. */
-    bool runProcess(const QString &program, const QStringList &args, int from, int to, double durationSeconds = 0);
-    void setProgress(int value);
+    /** @brief Runs a program to its end. Progress read from its output is mapped to from..to.
+     *  @param durationSeconds the length of the audio, for ffmpeg's "time=" lines
+     *  @param estimateSeconds for a tool that prints no progress: the time it usually takes. The bar then
+     *  moves by the clock (and never reaches the end), and the status bar shows no percent. */
+    bool runProcess(const QString &program, const QStringList &args, int from, int to, double durationSeconds = 0, double estimateSeconds = 0);
+    /** @param estimated the value comes from the clock, not from the tool */
+    void setProgress(int value, bool estimated = false);
+    /** @brief The job ended without a result: an error in the bin with the tool's last lines, or "cancelled". */
     void fail(const QString &message);
 };
