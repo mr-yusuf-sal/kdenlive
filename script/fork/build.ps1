@@ -111,6 +111,8 @@ try {
 
     Write-Step 'Loading the Craft environment'
     $here = Get-Location
+    # craftenv.ps1 starts with `cls`, which throws when there is no console (-Detached)
+    function Clear-Host {}
     . $craftEnv
     Set-Location $here
 
