@@ -67,9 +67,14 @@ script\fork\build.ps1 -Update -Install    # move to the newest upstream stable t
 - The workflow caches Craft's root (`C:\CR` on the runner) after the
   dependencies and before Kdenlive, under a key with the hash of
   `CMakeLists.txt` (the Kdenlive version). To get fresh dependencies without an
-  upstream update, raise `v2` in the key. A run that fails or is cancelled in
+  upstream update, raise `v3` in the key. A run that fails or is cancelled in
   the dependencies step saves what Craft finished as
-  `craft-root-partial-v2-…-<run id>`, and the next run starts from that.
+  `craft-root-partial-v3-…-<run id>`, and the next run starts from that.
+  Before saving, the workflow removes `download` and each package's `work`
+  folder, but keeps `build\<package>\image-*`: Craft's packager copies those,
+  and without them `--package` stops with "image directory … does not exist".
+- Measured on the runner without a saved root: the dependencies step takes
+  about 12 minutes, Kdenlive itself about 15.
 - Craft must take its packages from KDE's binary cache, which for Windows has
   `RelWithDebInfo` only. The runner image sets `ANDROID_SDK_ROOT` and
   `ANDROID_NDK`, which Craft's bootstrap reads as an Android build
