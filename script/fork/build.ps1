@@ -220,9 +220,9 @@ try {
         $pyVersion = & $python -c 'import sys; print("%d.%d" % sys.version_info[:2])'
         if ([version]$pyVersion -lt [version]'3.11') { throw "Python >= 3.11 needed, found $pyVersion at $python" }
 
-        $download = Join-Path $CraftRoot 'download'
-        New-Item -ItemType Directory -Force $download | Out-Null
-        $bootstrap = Join-Path $download 'CraftBootstrap.py'
+        $downloadDir = Join-Path $CraftRoot 'download'
+        New-Item -ItemType Directory -Force $downloadDir | Out-Null
+        $bootstrap = Join-Path $downloadDir 'CraftBootstrap.py'
         Invoke-WebRequest 'https://invent.kde.org/packaging/craft/-/raw/master/setup/CraftBootstrap.py' -OutFile $bootstrap
 
         # The wizard has no flag for the compiler (--use-defaults picks MSVC 2022), so answer it
