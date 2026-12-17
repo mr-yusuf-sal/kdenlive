@@ -8,6 +8,7 @@
 #include "kdenlivesettings.h"
 #include "monitor/monitormanager.h"
 
+#include <QAudioDevice>
 #include <QMediaDevices>
 #include <QObject>
 #include <QTimer>
