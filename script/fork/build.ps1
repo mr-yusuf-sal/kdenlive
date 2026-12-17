@@ -206,6 +206,22 @@ try {
         (Split-Path $python -Parent)
     ) -join ';'
 
+    # invent.kde.org answers 403 to GitHub's runners (the first Actions run stopped there). Craft
+    # and its blueprints are git clones of invent.kde.org/packaging/*, and KDE mirrors both on
+    # GitHub, so when invent refuses us git is told, for this process only, to use the mirror.
+    $inventRaw = 'https://invent.kde.org/packaging/craft/-/raw/master/setup/CraftBootstrap.py'
+    $githubRaw = 'https://raw.githubusercontent.com/KDE/craft/master/setup/CraftBootstrap.py'
+    $inventOk = $true
+    try {
+        Invoke-WebRequest $inventRaw -Method Head -TimeoutSec 30 | Out-Null
+    } catch {
+        $inventOk = $false
+        Write-Host "invent.kde.org refused ($($_.Exception.Message)); using KDE's GitHub mirror for Craft"
+        $env:GIT_CONFIG_COUNT = '1'
+        $env:GIT_CONFIG_KEY_0 = 'url.https://github.com/KDE/.insteadOf'
+        $env:GIT_CONFIG_VALUE_0 = 'https://invent.kde.org/packaging/'
+    }
+
     # ---------------------------------------------------------------- 1. Craft itself
     $craftEnv = Join-Path $CraftRoot 'craft\craftenv.ps1'
     if (-not (Test-Path $craftEnv)) {
@@ -223,12 +239,23 @@ try {
         $downloadDir = Join-Path $CraftRoot 'download'
         New-Item -ItemType Directory -Force $downloadDir | Out-Null
         $bootstrap = Join-Path $downloadDir 'CraftBootstrap.py'
-        Invoke-WebRequest 'https://invent.kde.org/packaging/craft/-/raw/master/setup/CraftBootstrap.py' -OutFile $bootstrap
+        $bootstrapArgs = @('--prefix', $CraftRoot)
+        if ($inventOk) {
+            Invoke-WebRequest $inventRaw -OutFile $bootstrap
+        } else {
+            Invoke-WebRequest $githubRaw -OutFile $bootstrap
+            # The bootstrap takes Craft's own code as a zip from invent; hand it a clone instead.
+            $craftSrc = Join-Path $env:TEMP 'craft-src'
+            Remove-Item $craftSrc -Recurse -Force -ErrorAction SilentlyContinue
+            git clone --depth 1 https://github.com/KDE/craft $craftSrc
+            if ($LASTEXITCODE -ne 0) { throw 'Cloning Craft from GitHub failed' }
+            $bootstrapArgs += '--localDev', $craftSrc
+        }
 
         # The wizard has no flag for the compiler (--use-defaults picks MSVC 2022), so answer it
         # on stdin: 0 = Mingw-w64, blank = short path root on CraftRoot's drive (D:\_),
         # 1 = no Start Menu entry for Craft, blank = colored logs.
-        "0`n`n1`n`n" | & $python $bootstrap --prefix $CraftRoot
+        "0`n`n1`n`n" | & $python $bootstrap @bootstrapArgs
         if ($LASTEXITCODE -ne 0) { throw "Craft bootstrap failed ($LASTEXITCODE)" }
         if (-not (Test-Path $craftEnv)) { throw "Craft bootstrap ended without $craftEnv" }
     }
