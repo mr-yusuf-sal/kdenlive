@@ -4,5 +4,6 @@
 # Everything this fork adds lives in this directory; upstream files only call into it.
 set(kdenlive_SRCS
   ${kdenlive_SRCS}
+  fork/aiaudiotask.cpp
   fork/projectreloader.cpp
   PARENT_SCOPE)

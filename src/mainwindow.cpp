@@ -15,6 +15,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "bin/projectfolder.h"
 #include "bin/projectitemmodel.h"
 #include "core.h"
+#include "fork/aiaudiotask.h"
 #include "dialogs/clipcreationdialog.h"
 #include "dialogs/clipjobmanager.h"
 #include "dialogs/renderwidget.h"
@@ -2624,6 +2625,8 @@ void MainWindow::loadClipActions()
     plugActionList(QStringLiteral("add_effect"), m_effectsMenu->actions());
 
     QList<QAction *> clipJobActions = getExtraActions(QStringLiteral("clipjobs"));
+    // Fork: our AI audio tools (noise removal, stems, subtitles)
+    clipJobActions << AiAudioTask::menuAction(this);
     unplugActionList(QStringLiteral("clip_jobs"));
     plugActionList(QStringLiteral("clip_jobs"), clipJobActions);
 
