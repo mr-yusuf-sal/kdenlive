@@ -73,8 +73,6 @@ script\fork\build.ps1 -Update -Install    # move to the newest upstream stable t
   Before saving, the workflow removes `download` and each package's `work`
   folder, but keeps `build\<package>\image-*`: Craft's packager copies those,
   and without them `--package` stops with "image directory … does not exist".
-- Measured on the runner without a saved root: the dependencies step takes
-  about 12 minutes, Kdenlive itself about 15.
 - Craft must take its packages from KDE's binary cache, which for Windows has
   `RelWithDebInfo` only. The runner image sets `ANDROID_SDK_ROOT` and
   `ANDROID_NDK`, which Craft's bootstrap reads as an Android build
@@ -116,6 +114,16 @@ Actions already built it before compiling:
 
 On this PC, where Craft is installed, a local incremental build is 2 to 6
 minutes, so step 4 is often the faster answer to step 3's question.
+
+How long an Actions run takes (run 50139718526, the first that passed, with
+no saved Craft root): 40 minutes in all. Dependencies from KDE's binary cache
+15, saving the Craft root 3, Kdenlive and the zip 20, publishing under 1. A
+run that restores the saved root skips most of the first 18; that case is not
+measured yet. `build.ps1 -Download` of the 217 MB zip took 35 seconds here;
+the downloaded copy's first start takes about a minute (splash screen), later
+ones are normal. `-Download` writes only to
+`%LOCALAPPDATA%\Programs\Kdenlive-fork` and the shortcut, never to
+`D:\CraftRoot`.
 
 ## What the fork adds (all of it in `src/fork/`)
 
