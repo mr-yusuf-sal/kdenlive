@@ -5,5 +5,6 @@
 set(kdenlive_SRCS
   ${kdenlive_SRCS}
   fork/aiaudiotask.cpp
+  fork/commandserver.cpp
   fork/projectreloader.cpp
   PARENT_SCOPE)

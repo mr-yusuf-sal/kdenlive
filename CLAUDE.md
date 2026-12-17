@@ -53,6 +53,43 @@ script\fork\build.ps1 -Clean              # throw the build away, configure from
 "build al" for Kdenlive means: the tip of `custom` with our changes, through
 `build.ps1 -Install`. It never means updating to a newer upstream version.
 
+## What the fork adds (all of it in `src/fork/`)
+
+Upstream files only carry one-line hooks into this directory
+(`src/CMakeLists.txt`, `ProjectManager`'s constructor and `saveFileAs`,
+`MainWindow::loadClipActions`).
+
+- **Live reload** (`projectreloader.*`). Twice a second the open project file's
+  time and size are compared with what the window last read or wrote. When
+  another program changed it, and the file ends with `</mlt>` and stayed the
+  same for two checks, the project is reloaded (File > Revert) and the
+  playhead, zoom, scroll and active sequence are put back. With unsaved changes
+  the window asks first ("Load the version on disk" / "Keep mine"). So: write
+  the `.kdenlive` file, and the window follows within about a second. Guides
+  are part of the file (`kdenlive:sequenceproperties.guides`, a JSON list of
+  `pos` in frames, `comment`, `type`) and come back like everything else. The
+  selection does not survive a reload.
+- **Command port** (`commandserver.*`, client `script/fork/kdctl.py`). The
+  running window listens on the named pipe `\\.\pipe\kdenlive-fork`, open to
+  the current user only. One JSON object per line in, one out. It works on the
+  live timeline, so it sees unsaved work, and each change is one undo step.
+  `python script/fork/kdctl.py --help` lists the commands: `state`, `guides`,
+  `delete_between 1 2` (ripple delete between two guides, on every track),
+  `seek`, `cut`, `move`, `trim`, `delete`, `insert`, `mix`, `add_guide`,
+  `remove_guide`, `undo`, `redo`, `save`, `reload`. Use the port for a change
+  to a project Yusuf has open with unsaved work; write the file for anything
+  larger, then he sees it through live reload.
+- **AI ses** (`aiaudiotask.*`): right-click a bin clip > Clip Jobs > AI ses.
+  Noise removal (DeepFilterNet), vocals/music or four stems (Demucs), subtitles
+  (faster-whisper `large-v3-turbo` on CUDA, then the stock subtitle import
+  dialog). The tools run as external programs from the venv
+  `C:\Users\celeb\tools\kurgu-venv` (`$env:KDENLIVE_AI_VENV`, or
+  `aiAudioVenv` under `[Fork]` in `kdenliverc`, overrides it); the Whisper model
+  is `aiWhisperModel` in the same group. Results are written next to the source
+  file (`name-temiz.wav`, `name-vokal.wav`, `name-muzik.wav`, `name.srt`) and
+  added to the bin beside the source clip. One AI job runs at a time. Kdenlive's
+  own speech-to-text (its own venv with `openai-whisper`) is left as it is.
+
 ## Where Kdenlive keeps its things on Windows
 
 The official build and the fork share all of this (same app name), so a setting

@@ -4,6 +4,7 @@
 */
 
 #include "projectreloader.h"
+#include "commandserver.h"
 #include "core.h"
 #include "doc/kdenlivedoc.h"
 #include "mainwindow.h"
@@ -25,6 +26,8 @@ ProjectReloader::ProjectReloader(ProjectManager *manager)
     , m_manager(manager)
 {
     s_instance = this;
+    // The command port lives and dies with the project manager too
+    new CommandServer(this);
     m_timer.setInterval(500);
     connect(&m_timer, &QTimer::timeout, this, &ProjectReloader::check);
     m_timer.start();
