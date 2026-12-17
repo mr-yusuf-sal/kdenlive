@@ -432,10 +432,16 @@ static void addResults(const QString &sourceId, const QString &folderId, const Q
         QDomElement producer = xml.documentElement();
         Xml::addXmlProperties(producer, std::unordered_map<QString, QString>{{QStringLiteral("kdenlive:clipname"), result.second}});
         QString id;
-        if (model->requestAddBinClip(id, producer, folder, undo, redo, [state, announce](const QString &binId) {
+        const QString name = result.second;
+        if (model->requestAddBinClip(id, producer, folder, undo, redo, [state, announce, name](const QString &binId) {
                 state->answers++;
                 if (!binId.isEmpty() && binId != QLatin1String("-1")) {
                     state->ready << binId;
+                    // The name in the XML is shown in the bin but does not reach the saved project;
+                    // on the producer, where a rename by hand puts it, it does.
+                    if (auto clip = pCore->projectItemModel()->getClipByBinID(binId)) {
+                        clip->setProducerProperty(QStringLiteral("kdenlive:clipname"), name);
+                    }
                 }
                 announce();
             })) {
@@ -525,12 +531,18 @@ bool AiAudioTask::runProcess(const QString &program, const QStringList &args, in
     return process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
 }
 
-// A path that does not exist yet: base.ext, then base-2.ext, base-3.ext…
-static QString freePath(const QDir &dir, const QString &base, const QString &extension)
+// A path that does not exist yet: base.ext, then base-2.ext, base-3.ext… The label gets the
+// same number ("temiz 2"), so a second run on a clip does not make a second clip of one name.
+static QString freePath(const QDir &dir, const QString &base, const QString &extension, QString *label = nullptr)
 {
     QString path = dir.absoluteFilePath(base + extension);
-    for (int index = 2; QFileInfo::exists(path); index++) {
+    int index = 1;
+    while (QFileInfo::exists(path)) {
+        index++;
         path = dir.absoluteFilePath(QStringLiteral("%1-%2%3").arg(base).arg(index).arg(extension));
+    }
+    if (label && index > 1) {
+        *label = QStringLiteral("%1 %2").arg(*label).arg(index);
     }
     return path;
 }
@@ -644,11 +656,12 @@ void AiAudioTask::run()
             fail(QStringLiteral("AI ses: DeepFilterNet dosya üretmedi."));
             return;
         }
-        const QString target = freePath(targetDir, base + QStringLiteral("-temiz"), QStringLiteral(".wav"));
+        QString label = QStringLiteral("temiz");
+        const QString target = freePath(targetDir, base + QStringLiteral("-temiz"), QStringLiteral(".wav"), &label);
         if (QFile::copy(QDir(outDir).absoluteFilePath(made.first()), target)) {
-            results.append({target, named(QStringLiteral("temiz"))});
+            results.append({target, named(label)});
         }
-        done = QStringLiteral("Gürültü temizlendi: %1 (temiz)").arg(clipName);
+        done = QStringLiteral("Gürültü temizlendi: %1 (%2)").arg(clipName, label);
     } else if (m_mode == Declick) {
         // Clicks and mouth noise are short impulses: adeclick rebuilds them from their surroundings.
         // Breaths are not cut out (that sounds chopped): below the threshold the level drops by about
@@ -661,11 +674,12 @@ void AiAudioTask::run()
             fail(QStringLiteral("AI ses: tık ve nefes azaltma başarısız oldu."));
             return;
         }
-        const QString target = freePath(targetDir, base + QStringLiteral("-tiksiz"), QStringLiteral(".wav"));
+        QString label = QStringLiteral("tıksız");
+        const QString target = freePath(targetDir, base + QStringLiteral("-tiksiz"), QStringLiteral(".wav"), &label);
         if (QFile::copy(made, target)) {
-            results.append({target, named(QStringLiteral("tıksız"))});
+            results.append({target, named(label)});
         }
-        done = QStringLiteral("Tık ve nefes azaltıldı: %1 (tıksız)").arg(clipName);
+        done = QStringLiteral("Tık ve nefes azaltıldı: %1 (%2)").arg(clipName, label);
     } else if (m_mode == Loudness) {
         // Two passes: measure, then correct with the measured values (linear gain where the peak allows it)
         const QString goal = QStringLiteral("loudnorm=I=%1:TP=-1.5:LRA=11").arg(m_target);
@@ -749,9 +763,9 @@ void AiAudioTask::run()
                 }
             }
         }
-        const QString target = freePath(targetDir, QStringLiteral("%1-lufs%2").arg(base).arg(-m_target), QStringLiteral(".wav"));
         // A real minus sign, as loudness is written
-        const QString level = QStringLiteral("−%1 LUFS").arg(-m_target);
+        QString level = QStringLiteral("−%1 LUFS").arg(-m_target);
+        const QString target = freePath(targetDir, QStringLiteral("%1-lufs%2").arg(base).arg(-m_target), QStringLiteral(".wav"), &level);
         if (QFile::copy(made, target)) {
             results.append({target, named(level)});
         }
@@ -785,10 +799,11 @@ void AiAudioTask::run()
         QStringList parts;
         for (const QString &file : std::as_const(made)) {
             const QString stem = QFileInfo(file).completeBaseName();
-            const QString target = freePath(targetDir, base + QLatin1Char('-') + names.value(stem, stem), QStringLiteral(".wav"));
+            QString label = labels.value(stem, stem);
+            const QString target = freePath(targetDir, base + QLatin1Char('-') + names.value(stem, stem), QStringLiteral(".wav"), &label);
             if (QFile::copy(stems.absoluteFilePath(file), target)) {
-                results.append({target, named(labels.value(stem, stem))});
-                parts << labels.value(stem, stem);
+                results.append({target, named(label)});
+                parts << label;
             }
         }
         done = QStringLiteral("%1: %2 (%3)").arg(m_mode == TwoStems ? QStringLiteral("Vokal ve müzik ayrıldı") : QStringLiteral("4 parçaya ayrıldı"), clipName,

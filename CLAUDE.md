@@ -67,7 +67,17 @@ script\fork\build.ps1 -Update -Install    # move to the newest upstream stable t
 - The workflow caches Craft's root (`C:\CR` on the runner) after the
   dependencies and before Kdenlive, under a key with the hash of
   `CMakeLists.txt` (the Kdenlive version). To get fresh dependencies without an
-  upstream update, raise `v1` in the key.
+  upstream update, raise `v2` in the key. A run that fails or is cancelled in
+  the dependencies step saves what Craft finished as
+  `craft-root-partial-v2-…-<run id>`, and the next run starts from that.
+- Craft must take its packages from KDE's binary cache, which for Windows has
+  `RelWithDebInfo` only. The runner image sets `ANDROID_SDK_ROOT` and
+  `ANDROID_NDK`, which Craft's bootstrap reads as an Android build
+  (`BuildType = MinSizeRel`, no cache hit, everything compiled: 68 minutes and
+  then a failure in Qt on the image's PostgreSQL). `build.ps1` removes those
+  variables and sets the build type; the workflow also renames the image's
+  `C:\Program Files\PostgreSQL`. A log full of "not found in cache" means this
+  broke again.
 - `build.ps1 -Download` installs the newest release without compiling. It
   needs git and PowerShell 7 only: no Craft, no Python, no official Kdenlive.
   It unpacks into `%LOCALAPPDATA%\Programs\Kdenlive-fork` (the tag is in
@@ -150,7 +160,8 @@ Upstream files only carry one-line hooks into this directory
   is `aiWhisperModel` in the same group. Results are written next to the source
   file (`name-temiz.wav`, `name-vokal.wav`, `name-muzik.wav`, `name.srt`) and
   added to the bin in the source clip's folder, named after it
-  ("name — temiz", "— vokal", "— müzik", "— tıksız", "— −14 LUFS"), so they
+  ("name — temiz", "— vokal", "— müzik", "— tıksız", "— −14 LUFS"; a second
+  run on the same clip gives `name-temiz-2.wav` and "name — temiz 2"), so they
   sort next to it. While a job runs: the bar on the clip, the "1 job" label of
   the bin, the job with its cancel button on the clip monitor, and the status
   bar ("AI ses: gürültü temizleniyor… %42"; DeepFilterNet prints no progress,
