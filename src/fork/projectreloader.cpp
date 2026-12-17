@@ -6,6 +6,8 @@
 #include "projectreloader.h"
 #include "commandserver.h"
 #include "core.h"
+#include "doc/docundostack.hpp"
+#include "forkaudio.h"
 #include "doc/kdenlivedoc.h"
 #include "mainwindow.h"
 #include "project/projectmanager.h"
@@ -28,6 +30,8 @@ ProjectReloader::ProjectReloader(ProjectManager *manager)
     s_instance = this;
     // The command port lives and dies with the project manager too
     new CommandServer(this);
+    // No sound output device must not take the monitors down
+    ForkAudio::watch(this);
     m_timer.setInterval(500);
     connect(&m_timer, &QTimer::timeout, this, &ProjectReloader::check);
     m_timer.start();
@@ -136,7 +140,10 @@ bool ProjectReloader::reload(const Stamp &onDisk)
 {
     m_busy = true;
     KdenliveDoc *doc = pCore->currentDoc();
-    if (doc->isModified()) {
+    // Only edits ask. A project that is "modified" with a clean undo stack has only view state to
+    // lose (zoom, position, the active track): that is put back after the reload anyway.
+    const bool hasEdits = doc->isModified() && pCore->undoStack() != nullptr && !pCore->undoStack()->isClean();
+    if (hasEdits) {
         const auto answer = KMessageBox::warningTwoActions(
             pCore->window(),
             i18n("The project file <b>%1</b> was changed on disk by another program, and you have unsaved changes here.<br/>"
@@ -151,9 +158,9 @@ bool ProjectReloader::reload(const Stamp &onDisk)
             m_busy = false;
             return false;
         }
-        // The user chose: skip the confirmation of Revert.
-        doc->setModified(false);
     }
+    // Decided here: skip the confirmation of Revert.
+    doc->setModified(false);
 
     // What the user was looking at
     const QUuid sequence = pCore->currentTimelineId();

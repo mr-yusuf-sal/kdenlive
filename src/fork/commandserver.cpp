@@ -8,7 +8,9 @@
 #include "projectreloader.h"
 
 #include "bin/model/markerlistmodel.hpp"
+#include "bin/clipcreator.hpp"
 #include "bin/projectclip.h"
+#include "bin/projectfolder.h"
 #include "bin/projectitemmodel.h"
 #include "core.h"
 #include "doc/docundostack.hpp"
@@ -22,6 +24,7 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocalSocket>
@@ -366,6 +369,37 @@ QJsonObject CommandServer::handle(const QJsonObject &request)
             return error(QStringLiteral("the clip cannot be inserted there"));
         }
         return done({{QStringLiteral("clip"), newId}});
+    }
+    if (cmd == QLatin1String("add_clip")) {
+        // A media file into the bin, in a folder given by name (made when it does not exist)
+        const QString url = request.value(QStringLiteral("url")).toString();
+        if (url.isEmpty() || !QFileInfo::exists(url)) {
+            return error(QStringLiteral("\"url\" is not an existing file"));
+        }
+        auto bin = pCore->projectItemModel();
+        Fun undo = []() { return true; };
+        Fun redo = []() { return true; };
+        QString folderId = bin->getRootFolder()->clipId();
+        const QString folderName = request.value(QStringLiteral("folder")).toString();
+        if (!folderName.isEmpty()) {
+            const QString existing = bin->getFolderIdByName(folderName);
+            if (!existing.isEmpty()) {
+                folderId = existing;
+            } else {
+                QString newFolder;
+                if (!bin->requestAddFolder(newFolder, folderName, folderId, undo, redo)) {
+                    return error(QStringLiteral("the bin folder could not be made"));
+                }
+                folderId = newFolder;
+            }
+        }
+        const QString binId = ClipCreator::createClipFromFile(QFileInfo(url).absoluteFilePath(), folderId, bin, undo, redo);
+        if (binId.isEmpty() || binId == QLatin1String("-1")) {
+            undo();
+            return error(QStringLiteral("Kdenlive could not make a clip from that file"));
+        }
+        pCore->pushUndo(undo, redo, QStringLiteral("Add clip"));
+        return done({{QStringLiteral("bin"), binId}, {QStringLiteral("folder"), folderId}});
     }
     if (cmd == QLatin1String("mix")) {
         if (!clip(clipId)) {

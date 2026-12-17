@@ -60,14 +60,16 @@ script\fork\build.ps1 -Clean              # throw the build away, configure from
 
 Upstream files only carry one-line hooks into this directory
 (`src/CMakeLists.txt`, `ProjectManager`'s constructor and `saveFileAs`,
-`MainWindow::loadClipActions`).
+`MainWindow::loadClipActions`, `VideoWidget::reconfigure`).
 
 - **Live reload** (`projectreloader.*`). Twice a second the open project file's
   time and size are compared with what the window last read or wrote. When
   another program changed it, and the file ends with `</mlt>` and stayed the
   same for two checks, the project is reloaded (File > Revert) and the
-  playhead, zoom, scroll and active sequence are put back. With unsaved changes
-  the window asks first ("Load the version on disk" / "Keep mine"). So: write
+  playhead, zoom, scroll and active sequence are put back. The window asks first
+  ("Load the version on disk" / "Keep mine") only when the undo stack holds
+  unsaved edits; a project that is "modified" by view state alone reloads
+  without a question. So: write
   the `.kdenlive` file, and the window follows within about a second. Guides
   are part of the file (`kdenlive:sequenceproperties.guides`, a JSON list of
   `pos` in frames, `comment`, `type`) and come back like everything else. The
@@ -78,6 +80,7 @@ Upstream files only carry one-line hooks into this directory
   live timeline, so it sees unsaved work, and each change is one undo step.
   `python script/fork/kdctl.py --help` lists the commands: `state`, `guides`,
   `delete_between 1 2` (ripple delete between two guides, on every track),
+  `add_clip url=… folder=…` (a file into the bin, the folder made if missing),
   `seek`, `cut`, `move`, `trim`, `delete`, `insert`, `mix`, `add_guide`,
   `remove_guide`, `undo`, `redo`, `save`, `reload`. Use the port for a change
   to a project Yusuf has open with unsaved work; write the file for anything
@@ -87,13 +90,20 @@ Upstream files only carry one-line hooks into this directory
   (faster-whisper `large-v3-turbo` on CUDA, then the stock subtitle import
   dialog). Two more are plain ffmpeg: click, mouth-noise and breath reduction
   (`adeclick` and a soft gate, `name-tiksiz.wav`) and two-pass loudness
-  normalisation to -14, -16 or -23 LUFS (`name-lufs14.wav`). The tools run as external programs from the venv
+  normalisation to -14, -16 or -23 LUFS (`name-lufs14.wav`; the result is
+  measured with `ebur128` and corrected with gain and a limiter until it is
+  within 0.3 LU). The tools run as external programs from the venv
   `C:\Users\celeb\tools\kurgu-venv` (`$env:KDENLIVE_AI_VENV`, or
   `aiAudioVenv` under `[Fork]` in `kdenliverc`, overrides it); the Whisper model
   is `aiWhisperModel` in the same group. Results are written next to the source
   file (`name-temiz.wav`, `name-vokal.wav`, `name-muzik.wav`, `name.srt`) and
   added to the bin beside the source clip. One AI job runs at a time. Kdenlive's
   own speech-to-text (its own venv with `openai-whisper`) is left as it is.
+- **No sound output device** (`forkaudio.*`). With no output device (headphones
+  unplugged) SDL's WASAPI driver crashes when a monitor opens audio: both the
+  fork and the official 26.12 died in `SDL2.dll` on adding a clip. The monitors
+  then use SDL's `dummy` driver, and are rebuilt with the real one when a
+  device appears.
 
 ## Where Kdenlive keeps its things on Windows
 

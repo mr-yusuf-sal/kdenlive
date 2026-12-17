@@ -56,12 +56,40 @@ def stamp(seconds):
     ms = int(round(seconds * 1000))
     return "%02d:%02d:%02d,%03d" % (ms // 3600000, ms // 60000 % 60, ms // 1000 % 60, ms % 1000)
 
+MAX_SECONDS, MAX_CHARS = 7.0, 84
+
+def pieces(segment):
+    # One subtitle per sentence, and never longer than MAX_SECONDS or MAX_CHARS: cut at word boundaries
+    words = segment.words or []
+    if not words:
+        yield segment.start, segment.end, segment.text.strip()
+        return
+    start, text, last = None, "", None
+    for word in words:
+        if start is None:
+            start = word.start
+        too_long = text and (word.end - start > MAX_SECONDS or len(text) + len(word.word) > MAX_CHARS)
+        if too_long:
+            yield start, last, text.strip()
+            start, text = word.start, ""
+        text += word.word
+        last = word.end
+        if text.rstrip()[-1:] in ".?!…" and last - start >= 1.0:
+            yield start, last, text.strip()
+            start, text = None, ""
+    if text.strip():
+        yield start, last, text.strip()
+
 def transcribe(device, compute):
     model = WhisperModel(model_name, device=device, compute_type=compute)
-    segments, info = model.transcribe(source, beam_size=5, vad_filter=True)
+    segments, info = model.transcribe(source, beam_size=5, vad_filter=True, word_timestamps=True)
     lines = []
-    for index, segment in enumerate(segments, 1):
-        lines.append("%d\n%s --> %s\n%s\n" % (index, stamp(segment.start), stamp(segment.end), segment.text.strip()))
+    for segment in segments:
+        for begin, end, text in pieces(segment):
+            # A word stretched over a pause must not hold its subtitle on screen
+            end = min(end, begin + MAX_SECONDS)
+            if text:
+                lines.append("%d\n%s --> %s\n%s\n" % (len(lines) + 1, stamp(begin), stamp(end), text))
         if info.duration:
             print("PROGRESS %d" % min(100, int(100 * segment.end / info.duration)), flush=True)
     return lines
@@ -341,7 +369,29 @@ void AiAudioTask::run()
     const QString outDir = tmp.filePath(QStringLiteral("out"));
     QDir().mkpath(outDir);
     if (m_mode == Denoise) {
-        if (!runProcess(scripts + QStringLiteral("deepFilter.exe"), {wav, QStringLiteral("-o"), outDir}, 8, 98)) {
+        // DeepFilterNet writes 16 bit: a source that already touches full scale comes out clipped.
+        // So a hot source goes in 3 dB under full scale (the result keeps that level).
+        QString source = wav;
+        const int detectStart = m_log.size();
+        static const QRegularExpression maxVolume(QStringLiteral(R"(max_volume:\s+(-?\d+(?:\.\d+)?) dB)"));
+        if (runProcess(KdenliveSettings::ffmpegpath(),
+                       {QStringLiteral("-nostdin"), QStringLiteral("-i"), wav, QStringLiteral("-af"), QStringLiteral("volumedetect"), QStringLiteral("-f"),
+                        QStringLiteral("null"), QStringLiteral("NUL")},
+                       8, 8)) {
+            const QRegularExpressionMatch match = maxVolume.match(m_log.mid(detectStart));
+            const double peak = match.hasMatch() ? match.captured(1).toDouble() : -99;
+            if (peak > -3.0) {
+                const QString quieter = tmp.filePath(QStringLiteral("in-3db.wav"));
+                if (runProcess(KdenliveSettings::ffmpegpath(),
+                               {QStringLiteral("-y"), QStringLiteral("-nostdin"), QStringLiteral("-i"), wav, QStringLiteral("-af"),
+                                QStringLiteral("volume=%1dB").arg(-3.0 - peak, 0, 'f', 2), QStringLiteral("-c:a"), QStringLiteral("pcm_s16le"), quieter},
+                               8, 10, duration) &&
+                    QFileInfo(quieter).size() > 100) {
+                    source = quieter;
+                }
+            }
+        }
+        if (!runProcess(scripts + QStringLiteral("deepFilter.exe"), {source, QStringLiteral("-o"), outDir}, 10, 98)) {
             fail(QStringLiteral("AI ses: DeepFilterNet başarısız oldu."));
             return;
         }
@@ -394,15 +444,64 @@ void AiAudioTask::run()
         const QString filter = goal + QStringLiteral(":measured_I=%1:measured_TP=%2:measured_LRA=%3:measured_thresh=%4:offset=%5:linear=true:print_format=summary")
                                           .arg(inputI, values.value(QStringLiteral("input_tp")).toString(), values.value(QStringLiteral("input_lra")).toString(),
                                                values.value(QStringLiteral("input_thresh")).toString(), values.value(QStringLiteral("target_offset")).toString());
-        const QString made = tmp.filePath(QStringLiteral("loud.wav"));
+        QString made = tmp.filePath(QStringLiteral("loud.wav"));
         // loudnorm works at 192 kHz inside: bring the result back to 48 kHz
         if (!runProcess(KdenliveSettings::ffmpegpath(),
                         {QStringLiteral("-y"), QStringLiteral("-nostdin"), QStringLiteral("-stats"), QStringLiteral("-i"), wav, QStringLiteral("-af"), filter,
                          QStringLiteral("-ar"), QStringLiteral("48000"), QStringLiteral("-c:a"), QStringLiteral("pcm_s16le"), made},
-                        50, 98, duration) ||
+                        50, 80, duration) ||
             QFileInfo(made).size() < 100) {
             fail(QStringLiteral("AI ses: ses seviyesi eşitlenemedi."));
             return;
+        }
+        // When the gain does not fit under the peak limit, loudnorm switches to its dynamic mode and
+        // lands up to 2 LU off the target. So the result is measured, and the rest is closed with a
+        // plain gain and a limiter, until it is within 0.3 LU (at most 4 tries, the closest one wins).
+        static const QRegularExpression integrated(QStringLiteral(R"(I:\s+(-?\d+(?:\.\d+)?) LUFS)"));
+        static const QRegularExpression peak(QStringLiteral(R"(Peak:\s+(-?\d+(?:\.\d+)?) dBFS)"));
+        double loudness = 0;
+        double truePeak = 0;
+        auto measure = [&](const QString &file) {
+            const int start = m_log.size();
+            if (!runProcess(KdenliveSettings::ffmpegpath(),
+                            {QStringLiteral("-nostdin"), QStringLiteral("-i"), file, QStringLiteral("-af"), QStringLiteral("ebur128=peak=true:framelog=verbose"),
+                             QStringLiteral("-f"), QStringLiteral("null"), nullSink},
+                            80, 80)) {
+                return false;
+            }
+            const QString text = m_log.mid(start);
+            const QString summary = text.mid(text.lastIndexOf(QLatin1String("Summary:")));
+            const QRegularExpressionMatch i = integrated.match(summary);
+            const QRegularExpressionMatch p = peak.match(summary);
+            if (!i.hasMatch()) {
+                return false;
+            }
+            loudness = i.captured(1).toDouble();
+            truePeak = p.hasMatch() ? p.captured(1).toDouble() : 0;
+            return true;
+        };
+        if (measure(made)) {
+            const QString base2 = made;
+            double best = qAbs(m_target - loudness);
+            double gain = 0;
+            for (int attempt = 0; attempt < 4 && qAbs(m_target - loudness) > 0.3 && !m_isCanceled; attempt++) {
+                // Near the limiter a part of the gain is eaten, so the step is taken larger there
+                const double step = m_target - loudness;
+                gain += step * ((step > 0 && (attempt > 0 || truePeak > -2.6)) ? 1.5 : 1.0);
+                const QString fixed = tmp.filePath(QStringLiteral("loud-fix%1.wav").arg(attempt));
+                if (!runProcess(KdenliveSettings::ffmpegpath(),
+                                {QStringLiteral("-y"), QStringLiteral("-nostdin"), QStringLiteral("-stats"), QStringLiteral("-i"), base2, QStringLiteral("-af"),
+                                 QStringLiteral("volume=%1dB,alimiter=limit=0.794:level=false:attack=5:release=50").arg(gain, 0, 'f', 2),
+                                 QStringLiteral("-ar"), QStringLiteral("48000"), QStringLiteral("-c:a"), QStringLiteral("pcm_s16le"), fixed},
+                                80 + attempt * 4, 84 + attempt * 4, duration) ||
+                    !measure(fixed)) {
+                    break;
+                }
+                if (qAbs(m_target - loudness) < best) {
+                    best = qAbs(m_target - loudness);
+                    made = fixed;
+                }
+            }
         }
         const QString target = freePath(targetDir, QStringLiteral("%1-lufs%2").arg(base).arg(-m_target), QStringLiteral(".wav"));
         if (QFile::copy(made, target)) {

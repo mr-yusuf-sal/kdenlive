@@ -12,6 +12,7 @@
     SPDX-License-Identifier: BSD-3-Clause
 */
 
+#include "fork/forkaudio.h"
 #include "videowidget.h"
 #include "bin/model/markersortmodel.h"
 #include "core.h"
@@ -882,6 +883,8 @@ int VideoWidget::reconfigure()
             if (!audioDriver.isEmpty()) {
                 m_consumer->set("audio_driver", audioDriver.toUtf8().constData());
             }
+            // Fork: without a sound output device SDL's WASAPI driver crashes
+            ForkAudio::applyDriver(m_consumer.get());
         }
         if (!pCore->getProjectProfile().progressive()) {
             m_consumer->set("progressive", KdenliveSettings::monitor_progressive());

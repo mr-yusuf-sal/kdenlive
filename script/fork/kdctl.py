@@ -7,6 +7,7 @@ and every change is one step in its undo history (Ctrl+Z works).
 
     kdctl.py state                         project, tracks with clips, guides, bin clips
     kdctl.py guides                        the guides of the open timeline
+    kdctl.py add_clip url=C:/x/a.mp4 folder=goblin    a media file into the bin (the folder is made if missing)
     kdctl.py delete_between 1 2            ripple delete between the guides named "1" and "2"
     kdctl.py delete_between 1 2 ripple=false    same, but leave the gap
     kdctl.py seek position=250
