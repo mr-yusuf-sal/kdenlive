@@ -52,7 +52,13 @@ try {
     # wget.exe (TLS 1.0 only, from the SoX folder) became its downloader, and Git's sh.exe is on
     # its known-bad list. Give it a PATH with Windows, PowerShell, git and Python only.
     $python = (Get-Command python -ErrorAction Stop).Source
-    $gitCmd = Split-Path (Get-Command git.exe -ErrorAction Stop).Source -Parent
+    # Git must be the one in <Git>\cmd: Craft's "patch" package shims <git dir>\..\usr\bin\patch.exe,
+    # which does not exist next to <Git>\mingw64\bin\git.exe (the one a Git Bash caller has first).
+    $gitCmd = Get-Command git.exe -All -ErrorAction Stop |
+        ForEach-Object { Split-Path $_.Source -Parent } |
+        Where-Object { (Split-Path $_ -Leaf) -eq 'cmd' -and (Test-Path (Join-Path $_ '..\usr\bin\patch.exe')) } |
+        Select-Object -First 1
+    if (-not $gitCmd) { throw 'Git for Windows (with <Git>\cmd on PATH) is needed' }
     $env:PATH = @(
         "$env:SystemRoot\System32",
         "$env:SystemRoot",
