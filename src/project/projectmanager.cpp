@@ -10,6 +10,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "core.h"
 #include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
+#include "fork/projectreloader.h"
 #include "jobs/cliploadtask.h"
 #include "kdenlivesettings.h"
 #include "mainwindow.h"
@@ -82,6 +83,8 @@ ProjectManager::ProjectManager(QObject *parent)
     , m_activeTimelineModel(nullptr)
     , m_notesPlugin(nullptr)
 {
+    // Fork: follow changes made to the open project file by other programs
+    new ProjectReloader(this);
     // Ensure the default data folder exist
     QDir dir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
     dir.mkpath(QStringLiteral(".backup"));
@@ -603,6 +606,8 @@ bool ProjectManager::saveFileAs(const QString &outputFileName, bool saveOverExis
         updateProjectLock();
         pCore->window()->setWindowTitle(m_project->description());
         m_project->setModified(false);
+        // Fork: this write is ours, not an external change
+        ProjectReloader::instance()->noteOwnSave();
     }
     KNotification::event(QStringLiteral("SaveSuccess"), i18n("Saving successful"), QPixmap());
 
