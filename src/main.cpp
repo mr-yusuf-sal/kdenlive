@@ -6,6 +6,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
 #include "core.h"
+#include "fork/forkconfig.h"
 #ifdef CRASH_AUTO_TEST
 #include "logger.hpp"
 #endif
@@ -283,6 +284,7 @@ int main(int argc, char *argv[])
     if (!packageName.isEmpty()) {
         KConfig::setMainConfigName(QStringLiteral("kdenlive-%1rc").arg(packageName));
     }
+    ForkConfig::useOwnFile();
 
     KLocalizedString::setApplicationDomain("kdenlive");
 

@@ -17,6 +17,10 @@
 
 bool ForkAudio::hasOutput()
 {
+    if (qEnvironmentVariable("KDENLIVE_FORK_AUDIO") == QLatin1String("none")) {
+        // To test, or to work without sound on purpose
+        return false;
+    }
     return !QMediaDevices::audioOutputs().isEmpty();
 }
 

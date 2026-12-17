@@ -5,6 +5,7 @@
 */
 
 #include "commandserver.h"
+#include "aiaudiotask.h"
 #include "projectreloader.h"
 
 #include "bin/model/markerlistmodel.hpp"
@@ -25,6 +26,7 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocalSocket>
@@ -113,6 +115,9 @@ QJsonObject stateOf(const std::shared_ptr<TimelineItemModel> &model)
     QJsonObject state{{QStringLiteral("project"), doc->url().toLocalFile()},
                       {QStringLiteral("modified"), doc->isModified()},
                       {QStringLiteral("fps"), pCore->getCurrentFps()},
+                      {QStringLiteral("profile"), pCore->getCurrentProfilePath()},
+                      {QStringLiteral("width"), pCore->getCurrentFrameSize().width()},
+                      {QStringLiteral("height"), pCore->getCurrentFrameSize().height()},
                       {QStringLiteral("position"), pCore->getMonitorPosition(Kdenlive::ProjectMonitor)},
                       {QStringLiteral("duration"), model->duration()},
                       {QStringLiteral("sequence"), model->uuid().toString()},
@@ -182,7 +187,8 @@ QJsonObject deleteBetween(const std::shared_ptr<TimelineItemModel> &model, int f
     Fun redo = []() { return true; };
     bool ok = TimelineFunctions::extractZoneWithUndo(model, tracks, zone, !ripple, -1, {}, undo, redo);
     int removedGuides = 0;
-    if (ok && ripple && !KdenliveSettings::lockedGuides()) {
+    if (ok && ripple) {
+        // Always, also with "lock guides" on: the next delete_between has to find its guides on the same frames of the film
         auto guideModel = model->getGuideModel();
         // The guide at `from` stays and now marks the cut; the ones inside and the one at `to` would land on it
         const QList<CommentedTime> inside = guideModel->getMarkersInRange(from + 1, to);
@@ -400,6 +406,31 @@ QJsonObject CommandServer::handle(const QJsonObject &request)
         }
         pCore->pushUndo(undo, redo, QStringLiteral("Add clip"));
         return done({{QStringLiteral("bin"), binId}, {QStringLiteral("folder"), folderId}});
+    }
+    if (cmd == QLatin1String("ai")) {
+        // One of the "AI ses" jobs on a bin clip; the result lands in the bin when the job ends
+        const QString binId = QString::number(request.value(QStringLiteral("bin")).toInt(-1));
+        if (pCore->projectItemModel()->getClipByBinID(binId) == nullptr) {
+            return error(QStringLiteral("\"bin\" is not a bin clip id"));
+        }
+        const QString name = request.value(QStringLiteral("mode")).toString();
+        const QHash<QString, AiAudioTask::Mode> modes = {
+            {QStringLiteral("denoise"), AiAudioTask::Denoise},     {QStringLiteral("vocals"), AiAudioTask::TwoStems},
+            {QStringLiteral("stems"), AiAudioTask::FourStems},     {QStringLiteral("subtitles"), AiAudioTask::Subtitles},
+            {QStringLiteral("declick"), AiAudioTask::Declick},     {QStringLiteral("loudness"), AiAudioTask::Loudness},
+        };
+        if (!modes.contains(name)) {
+            return error(QStringLiteral("\"mode\" is one of denoise, vocals, stems, subtitles, declick, loudness"));
+        }
+        const int target = request.value(QStringLiteral("target")).toInt(-14);
+        if (target != -14 && target != -16 && target != -23) {
+            return error(QStringLiteral("\"target\" is -14, -16 or -23"));
+        }
+        const QString problem = AiAudioTask::startFor(binId.toInt(), modes.value(name), target);
+        if (!problem.isEmpty()) {
+            return error(problem);
+        }
+        return done({{QStringLiteral("started"), name}});
     }
     if (cmd == QLatin1String("mix")) {
         if (!clip(clipId)) {

@@ -60,7 +60,7 @@ script\fork\build.ps1 -Clean              # throw the build away, configure from
 
 Upstream files only carry one-line hooks into this directory
 (`src/CMakeLists.txt`, `ProjectManager`'s constructor and `saveFileAs`,
-`MainWindow::loadClipActions`, `VideoWidget::reconfigure`).
+`MainWindow::loadClipActions`, `VideoWidget::reconfigure`, `main()`).
 
 - **Live reload** (`projectreloader.*`). Twice a second the open project file's
   time and size are compared with what the window last read or wrote. When
@@ -79,12 +79,18 @@ Upstream files only carry one-line hooks into this directory
   the current user only. One JSON object per line in, one out. It works on the
   live timeline, so it sees unsaved work, and each change is one undo step.
   `python script/fork/kdctl.py --help` lists the commands: `state`, `guides`,
-  `delete_between 1 2` (ripple delete between two guides, on every track),
+  `delete_between 1 2` (ripple delete between two guides, on every track; the
+  guide at the end of the cut is removed and the later ones move left with the
+  film, also when "lock guides" is on),
   `add_clip url=… folder=…` (a file into the bin, the folder made if missing),
+  `ai bin=ID mode=…` (an "AI ses" job on a bin clip, without the menu),
   `seek`, `cut`, `move`, `trim`, `delete`, `insert`, `mix`, `add_guide`,
   `remove_guide`, `undo`, `redo`, `save`, `reload`. Use the port for a change
   to a project Yusuf has open with unsaved work; write the file for anything
-  larger, then he sees it through live reload.
+  larger, then he sees it through live reload. While a reload runs (a few
+  seconds) the port answers "no project is open and ready". `save` waits on
+  any dialog Kdenlive shows, such as the one-time "a backup copy was created"
+  note of a project made by an older version.
 - **AI ses** (`aiaudiotask.*`): right-click a bin clip > Clip Jobs > AI ses.
   Noise removal (DeepFilterNet), vocals/music or four stems (Demucs), subtitles
   (faster-whisper `large-v3-turbo` on CUDA, then the stock subtitle import
@@ -94,7 +100,7 @@ Upstream files only carry one-line hooks into this directory
   measured with `ebur128` and corrected with gain and a limiter until it is
   within 0.3 LU). The tools run as external programs from the venv
   `C:\Users\celeb\tools\kurgu-venv` (`$env:KDENLIVE_AI_VENV`, or
-  `aiAudioVenv` under `[Fork]` in `kdenliverc`, overrides it); the Whisper model
+  `aiAudioVenv` under `[Fork]` in `kdenlive-forkrc`, overrides it); the Whisper model
   is `aiWhisperModel` in the same group. Results are written next to the source
   file (`name-temiz.wav`, `name-vokal.wav`, `name-muzik.wav`, `name.srt`) and
   added to the bin beside the source clip. One AI job runs at a time. Kdenlive's
@@ -103,16 +109,21 @@ Upstream files only carry one-line hooks into this directory
   unplugged) SDL's WASAPI driver crashes when a monitor opens audio: both the
   fork and the official 26.12 died in `SDL2.dll` on adding a clip. The monitors
   then use SDL's `dummy` driver, and are rebuilt with the real one when a
-  device appears.
+  device appears. `KDENLIVE_FORK_AUDIO=none` in the environment forces the
+  silent driver (to test this, or to work without sound).
+- **Settings file of its own** (`forkconfig.*`): `kdenlive-forkrc`, copied from
+  `kdenliverc` on the first start. Kdenlive writes the paths of its own melt
+  and MLT profiles into its settings on every start; with a shared file the
+  fork left its Craft paths in the official install's settings.
 
 ## Where Kdenlive keeps its things on Windows
 
-The official build and the fork share all of this (same app name), so a setting
-changed in one shows in the other.
+The official build and the fork share all of this (same app name) except the
+settings file. A setting changed in one no longer shows in the other.
 
 | What | Where |
 |---|---|
-| Settings | `%LOCALAPPDATA%\kdenliverc` |
+| Settings | the fork: `%LOCALAPPDATA%\kdenlive-forkrc`; the official build: `%LOCALAPPDATA%\kdenliverc` |
 | Window layouts | `%LOCALAPPDATA%\kdenlive-layoutsrc` |
 | Data: effect presets, titles, LUTs, downloaded speech models, the Python venv Kdenlive makes | `%LOCALAPPDATA%\kdenlive\` |
 | Cache: thumbnails, audio thumbs, proxies, timeline preview | `%LOCALAPPDATA%\cache\kdenlive\` (or next to the project, when it is set to) |

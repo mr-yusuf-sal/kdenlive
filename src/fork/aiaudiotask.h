@@ -29,9 +29,11 @@ public:
     AiAudioTask(const ObjectId &owner, Mode mode, int target, int in, int out, QObject *object);
     /** @brief Starts a job for every clip selected in the bin. */
     static void start(Mode mode, int target = 0);
+    /** @brief Starts a job for one bin clip, selected or not (the command port). An empty string, or why it cannot start. */
+    static QString startFor(int clipId, Mode mode, int target = 0);
     /** @brief The "AI ses" submenu, as an action for the bin's clip job list. */
     static QAction *menuAction(QObject *parent);
-    /** @brief The venv folder: env KDENLIVE_AI_VENV, else [Fork] aiAudioVenv in kdenliverc, else our default. */
+    /** @brief The venv folder: env KDENLIVE_AI_VENV, else [Fork] aiAudioVenv in kdenlive-forkrc, else our default. */
     static QString venvPath();
 
 protected:

@@ -177,6 +177,17 @@ QAction *AiAudioTask::menuAction(QObject *parent)
     return action;
 }
 
+QString AiAudioTask::startFor(int clipId, Mode mode, int target)
+{
+    const QString venv = venvPath();
+    if (mode != Declick && mode != Loudness && !QFileInfo::exists(venv + QStringLiteral("/Scripts/python.exe"))) {
+        return QStringLiteral("no Python environment at %1").arg(QDir::toNativeSeparators(venv));
+    }
+    const ObjectId owner(KdenliveObjectType::BinClip, clipId, QUuid());
+    pCore->taskManager.startTask(clipId, new AiAudioTask(owner, mode, target, -1, -1, pCore->bin()));
+    return QString();
+}
+
 void AiAudioTask::start(Mode mode, int target)
 {
     const QString venv = venvPath();

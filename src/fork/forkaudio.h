@@ -17,7 +17,7 @@ class Consumer;
  *  SDL's "dummy" driver, and go back to the real one when a device appears.
  */
 namespace ForkAudio {
-/** @brief True when at least one sound output device exists */
+/** @brief True when at least one sound output device exists. KDENLIVE_FORK_AUDIO=none in the environment makes it false. */
 bool hasOutput();
 /** @brief Rebuilds the monitor consumers when the first device appears or the last one goes */
 void watch(QObject *parent);
