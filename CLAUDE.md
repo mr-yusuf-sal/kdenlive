@@ -29,6 +29,9 @@ script\fork\build.ps1 -Clean              # throw the build away, configure from
   space; `$env:KDENLIVE_CRAFT_ROOT` overrides it), its short-path junctions are
   in `D:\_`. Never run `cmake` or `ninja` by hand in this checkout, and never
   install Craft a second time elsewhere.
+- While it builds a Qt module from source (the cache lacks `qtnetworkauth`),
+  Craft maps a `subst` drive, `K:` (`DriveLetter` in
+  `D:\CraftRoot\etc\CraftSettings.ini`). It is Craft's; leave it alone.
 - Qt, KDE Frameworks, MLT and ffmpeg are downloaded from KDE's binary cache;
   only Kdenlive is compiled, from this working tree (`srcDir` in
   `D:\CraftRoot\etc\BlueprintSettings.ini`). What is checked out is what gets
@@ -82,7 +85,9 @@ Upstream files only carry one-line hooks into this directory
 - **AI ses** (`aiaudiotask.*`): right-click a bin clip > Clip Jobs > AI ses.
   Noise removal (DeepFilterNet), vocals/music or four stems (Demucs), subtitles
   (faster-whisper `large-v3-turbo` on CUDA, then the stock subtitle import
-  dialog). The tools run as external programs from the venv
+  dialog). Two more are plain ffmpeg: click, mouth-noise and breath reduction
+  (`adeclick` and a soft gate, `name-tiksiz.wav`) and two-pass loudness
+  normalisation to -14, -16 or -23 LUFS (`name-lufs14.wav`). The tools run as external programs from the venv
   `C:\Users\celeb\tools\kurgu-venv` (`$env:KDENLIVE_AI_VENV`, or
   `aiAudioVenv` under `[Fork]` in `kdenliverc`, overrides it); the Whisper model
   is `aiWhisperModel` in the same group. Results are written next to the source

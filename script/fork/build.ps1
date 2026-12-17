@@ -109,6 +109,19 @@ try {
         throw "$settings has a [$Blueprint] section that points somewhere else. Fix srcDir by hand."
     }
 
+    # A Qt module that is missing from the binary cache (qtnetworkauth is) gets built from
+    # source, and Craft's Qt6 recipe wants a subst drive for that: it stops without one.
+    $craftIni = Join-Path $CraftRoot 'etc\CraftSettings.ini'
+    $iniText = Get-Content $craftIni -Raw
+    if ($iniText -notmatch '(?m)^DriveLetter\s*=') {
+        $letter = 'K', 'Q', 'R', 'V', 'W' | Where-Object { -not (Test-Path "${_}:\") } | Select-Object -First 1
+        if (-not $letter) { throw 'No free drive letter for Craft short paths (tried K Q R V W)' }
+        $iniText = $iniText -replace '(?m)^#DriveLetter\s*=.*$', "DriveLetter = ${letter}:/"
+        if ($iniText -notmatch '(?m)^DriveLetter\s*=') { throw "No #DriveLetter line to fill in $craftIni" }
+        Set-Content -Path $craftIni -Value $iniText -NoNewline
+        Write-Host "Craft short-path drive: ${letter}:"
+    }
+
     Write-Step 'Loading the Craft environment'
     $here = Get-Location
     # craftenv.ps1 starts with `cls`, which throws when there is no console (-Detached)
