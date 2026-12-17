@@ -149,7 +149,17 @@ Upstream files only carry one-line hooks into this directory
   `aiAudioVenv` under `[Fork]` in `kdenlive-forkrc`, overrides it); the Whisper model
   is `aiWhisperModel` in the same group. Results are written next to the source
   file (`name-temiz.wav`, `name-vokal.wav`, `name-muzik.wav`, `name.srt`) and
-  added to the bin beside the source clip. One AI job runs at a time. Kdenlive's
+  added to the bin in the source clip's folder, named after it
+  ("name — temiz", "— vokal", "— müzik", "— tıksız", "— −14 LUFS"), so they
+  sort next to it. While a job runs: the bar on the clip, the "1 job" label of
+  the bin, the job with its cancel button on the clip monitor, and the status
+  bar ("AI ses: gürültü temizleniyor… %42"; DeepFilterNet prints no progress,
+  so its bar moves by the clock and shows no percent). When it ends the bin
+  shows a message with "Göster" (select and flash the new clip) and, for
+  noise, click and loudness jobs on a whole clip, "Zaman çizelgesinde
+  değiştir" (the stock audio replacement in the open sequence, one undo step).
+  An error shows the tool's last lines and "Günlüğü göster". One AI job runs
+  at a time; the others wait as "pending". Kdenlive's
   own speech-to-text (its own venv with `openai-whisper`) is left as it is.
 - **No sound output device** (`forkaudio.*`). With no output device (headphones
   unplugged) SDL's WASAPI driver crashes when a monitor opens audio: both the
