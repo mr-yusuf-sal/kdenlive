@@ -41,17 +41,55 @@ jobs:
       # Craft with the compiler, Qt, KDE Frameworks, MLT and ffmpeg already unpacked, as
       # `build.ps1 -Deps` leaves it. CMakeLists.txt carries the Kdenlive version, so an upstream
       # update starts from a fresh root with that version's dependencies. To refresh the
-      # dependencies without one, raise v1.
+      # dependencies without one, raise v2. When there is no finished root, the newest
+      # unfinished one (saved below by a run that failed or was cancelled) is taken instead, and
+      # Craft goes on from the packages it already has.
       - name: Restore the Craft root
         id: craft-cache
         uses: actions/cache/restore@v4
         with:
           path: C:\CR
-          key: craft-root-v1-${{ hashFiles('CMakeLists.txt') }}
+          key: craft-root-v2-${{ hashFiles('CMakeLists.txt') }}
+          restore-keys: |
+            craft-root-partial-v2-${{ hashFiles('CMakeLists.txt') }}-
+
+      # A package Craft has to compile itself must not find the image's own PostgreSQL: Qt's
+      # CMake looks in C:\Program Files\PostgreSQL by itself, and the space in that path broke
+      # windres. build.ps1 keeps Craft on the binary cache, so this is the second lock.
+      - name: Hide the runner's PostgreSQL
+        shell: pwsh
+        run: |
+          Get-Service 'postgresql*' -ErrorAction SilentlyContinue | Stop-Service -Force -ErrorAction SilentlyContinue
+          $dir = 'C:\Program Files\PostgreSQL'
+          if (Test-Path $dir) {
+            try { Rename-Item $dir 'PostgreSQL.hidden' -ErrorAction Stop; "hidden: $dir" }
+            catch { Write-Warning "could not rename ${dir}: $($_.Exception.Message)" }
+          }
+          exit 0
 
       - name: Craft and the dependencies
+        id: deps
         shell: pwsh
         run: ./script/fork/build.ps1 -Deps
+
+      # A run that stops in the step above (a failed package, or a newer push cancelling it)
+      # keeps what Craft finished, under a key of its own: the finished root's key can be
+      # written once only. The next run starts from it through restore-keys.
+      - name: Trim the unfinished Craft root
+        if: (failure() || cancelled()) && steps.deps.outcome != 'success' && steps.deps.outcome != 'skipped' && steps.craft-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          foreach ($dir in 'C:\CR\download', 'C:\CR\build') {
+            if (Test-Path $dir) { cmd /c rmdir /s /q $dir }
+          }
+          exit 0
+
+      - name: Save the unfinished Craft root
+        if: (failure() || cancelled()) && steps.deps.outcome != 'success' && steps.deps.outcome != 'skipped' && steps.craft-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: C:\CR
+          key: craft-root-partial-v2-${{ hashFiles('CMakeLists.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Saved before Kdenlive is built, so the cache holds no build of ours and never goes stale
       # with a commit. The downloaded archives and build folders are not needed again.

@@ -206,6 +206,18 @@ try {
         (Split-Path $python -Parent)
     ) -join ';'
 
+    # The same goes for variables a machine sets for its own tools. GitHub's runner image has
+    # ANDROID_SDK_ROOT and ANDROID_NDK, and Craft's bootstrap reads those two as "this is an
+    # Android build": it wrote BuildType = MinSizeRel, KDE's binary cache has no such folder for
+    # Windows, and every package was compiled from source (68 minutes, then Qt found the image's
+    # PostgreSQL 14 and failed on the space in "Program Files"). Drop them for this process.
+    Get-ChildItem Env: |
+        Where-Object { $_.Name -match '^(ANDROID_|PG(ROOT|BIN|DATA|USER|PASSWORD|HOST|PORT|DATABASE)$|PostgreSQL|MYSQL)' } |
+        ForEach-Object {
+            Write-Host "Hiding $($_.Name) from Craft"
+            Remove-Item "Env:$($_.Name)"
+        }
+
     # invent.kde.org answers 403 to GitHub's runners (the first Actions run stopped there). Craft
     # and its blueprints are git clones of invent.kde.org/packaging/*, and KDE mirrors both on
     # GitHub, so when invent refuses us git is told, for this process only, to use the mirror.
@@ -282,6 +294,14 @@ try {
     if ($iniText -match '(?m)^Python\s*=\s*(.+?)\s*$' -and -not (Test-Path (Join-Path $Matches[1] 'python.exe'))) {
         Write-Host "Craft's Python $($Matches[1]) is gone, using $pythonDir"
         $iniText = [regex]::Replace($iniText, '(?m)^Python\s*=.*$', { "Python = $pythonDir" })
+    }
+
+    # KDE's binary cache for Windows holds RelWithDebInfo packages only. Any other build type
+    # means no cache hit at all, so a root that says something else is put right here.
+    if ($iniText -notmatch '(?m)^BuildType\s*=\s*RelWithDebInfo\s*$') {
+        if ($iniText -notmatch '(?m)^BuildType\s*=') { throw "No BuildType line in $craftIni" }
+        Write-Host 'Craft build type set to RelWithDebInfo (the one the binary cache has)'
+        $iniText = [regex]::Replace($iniText, '(?m)^BuildType\s*=.*$', { 'BuildType = RelWithDebInfo' })
     }
 
     # A Qt module that is missing from the binary cache (qtnetworkauth is) gets built from
