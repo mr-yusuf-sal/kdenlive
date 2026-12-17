@@ -1,0 +1,123 @@
+# The fork's own workflow (mr-yusuf-sal/kdenlive): every push to `custom` builds Kdenlive
+# through script/fork/build.ps1 (KDE Craft, MinGW) and publishes a portable zip as the release
+# `custom-<sha>`, which `script\fork\build.ps1 -Download` installs on a machine without Craft.
+# Upstream has no GitHub workflows; if an upstream update ever brings one, it is disabled on the
+# fork with `gh workflow disable`, not edited.
+name: Fork release
+
+on:
+  push:
+    branches:
+      - custom
+  workflow_dispatch:
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    if: github.repository == 'mr-yusuf-sal/kdenlive'
+    runs-on: windows-2022
+    timeout-minutes: 300
+    env:
+      # Craft's root. Short on purpose: MinGW builds hit the 260 character path limit early.
+      KDENLIVE_CRAFT_ROOT: C:\CR
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Disk space
+        shell: pwsh
+        run: Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB)}}, @{n='UsedGB';e={[math]::Round($_.Used/1GB)}}
+
+      # Craft with the compiler, Qt, KDE Frameworks, MLT and ffmpeg already unpacked, as
+      # `build.ps1 -Deps` leaves it. CMakeLists.txt carries the Kdenlive version, so an upstream
+      # update starts from a fresh root with that version's dependencies. To refresh the
+      # dependencies without one, raise v1.
+      - name: Restore the Craft root
+        id: craft-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\CR
+          key: craft-root-v1-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Craft and the dependencies
+        shell: pwsh
+        run: ./script/fork/build.ps1 -Deps
+
+      # Saved before Kdenlive is built, so the cache holds no build of ours and never goes stale
+      # with a commit. The downloaded archives and build folders are not needed again.
+      - name: Trim the Craft root
+        if: steps.craft-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          foreach ($dir in 'C:\CR\download', 'C:\CR\build') {
+            if (Test-Path $dir) { cmd /c rmdir /s /q $dir }
+          }
+          "{0:N1} GB" -f ((Get-ChildItem C:\CR -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1GB)
+          exit 0
+
+      - name: Save the Craft root
+        if: steps.craft-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: C:\CR
+          key: ${{ steps.craft-cache.outputs.cache-primary-key }}
+
+      - name: Build and package
+        shell: pwsh
+        run: ./script/fork/build.ps1 -Package -PackageDir "$env:RUNNER_TEMP\kdenlive-fork-release"
+
+      - name: Publish the release
+        shell: pwsh
+        run: |
+          $sha = "${{ github.sha }}"
+          $tag = "custom-$sha"
+          $cmake = Get-Content CMakeLists.txt -Raw
+          $version = ('MAJOR', 'MINOR', 'MICRO' | ForEach-Object {
+            [regex]::Match($cmake, "RELEASE_SERVICE_VERSION_$_ `"(\d+)`"").Groups[1].Value
+          }) -join '.'
+          $title = "v$version fork ($($sha.Substring(0, 10)))"
+          $notes = git log -1 --format=%s $sha
+          $zip = Join-Path $env:RUNNER_TEMP "kdenlive-fork-release\kdenlive-fork-windows-x86_64.zip"
+          if (-not (Test-Path $zip)) { throw "$zip is missing" }
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zip --clobber
+          } else {
+            gh release create $tag $zip --target $sha --title $title --notes $notes --latest
+          }
+          if ($LASTEXITCODE -ne 0) { throw "publishing $tag failed" }
+
+          $old = gh release list --limit 100 --json tagName,createdAt | ConvertFrom-Json |
+            Where-Object { $_.tagName -like "custom-*" } |
+            Sort-Object { [datetime]$_.createdAt } -Descending |
+            Select-Object -Skip 5
+          foreach ($release in $old) {
+            gh release delete $release.tagName --cleanup-tag --yes
+            if ($LASTEXITCODE -ne 0) { Write-Warning "Could not delete the old release $($release.tagName)" }
+          }
+          exit 0
+
+      - name: Craft's log of the failed package
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem "$env:USERPROFILE\.craft" -Recurse -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 2 |
+            ForEach-Object { "##### $($_.FullName)"; Get-Content $_.FullName -Tail 150 }
+          exit 0
+
+      - name: Disk space at the end
+        if: always()
+        shell: pwsh
+        run: Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB)}}, @{n='UsedGB';e={[math]::Round($_.Used/1GB)}}

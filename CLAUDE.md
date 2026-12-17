@@ -22,6 +22,8 @@ Only this file and `script/fork/` are ours as documentation. Upstream's
 script\fork\build.ps1 -Install            # build, refresh the "Kdenlive (fork)" shortcut
 script\fork\build.ps1 -Install -Detached  # same, hidden; prints the PID and the log path
 script\fork\build.ps1 -Clean              # throw the build away, configure from scratch
+script\fork\build.ps1 -Download           # no compiling: install the newest build Actions published
+script\fork\build.ps1 -Update -Install    # move to the newest upstream stable tag, push, build
 ```
 
 - The build is **KDE Craft with MinGW** (Qt6/KF6), the same toolchain as the
@@ -47,14 +49,58 @@ script\fork\build.ps1 -Clean              # throw the build away, configure from
   PATH each broke the bootstrap.
 - **The official Kdenlive is never touched.** It stays in
   `%LOCALAPPDATA%\Programs\Kdenlive`. The fork runs side by side from
-  `D:\CraftRoot\bin\kdenlive.exe`; `-Install` only points the Start Menu
-  shortcut "Kdenlive (fork)" at it. `melt` for command-line renders stays the
+  `D:\CraftRoot\bin\kdenlive.exe` (or, after `-Download`, from
+  `%LOCALAPPDATA%\Programs\Kdenlive-fork`); `-Install` only points the Start
+  Menu shortcut "Kdenlive (fork)" at it. `melt` for command-line renders stays the
   official one unless a task says otherwise.
 - Close the fork's Kdenlive before a build: the linker cannot replace a running
   exe. Never close, click or type in a Kdenlive window Yusuf has open; ask him.
 
-"build al" for Kdenlive means: the tip of `custom` with our changes, through
-`build.ps1 -Install`. It never means updating to a newer upstream version.
+### Builds from GitHub Actions, and `-Download`
+
+- Every push to `custom` is built by `.github/workflows/fork-release.yml`
+  (windows runner, through `build.ps1 -Deps` then `build.ps1 -Package`) and
+  published as the release `custom-<sha>` with one asset,
+  `kdenlive-fork-windows-x86_64.zip`: a portable Kdenlive, every DLL, MLT and
+  ffmpeg inside, made by Craft's `PortablePackager` (what KDE's own
+  "standalone" download is). The newest five releases are kept.
+- The workflow caches Craft's root (`C:\CR` on the runner) after the
+  dependencies and before Kdenlive, under a key with the hash of
+  `CMakeLists.txt` (the Kdenlive version). To get fresh dependencies without an
+  upstream update, raise `v1` in the key.
+- `build.ps1 -Download` installs the newest release without compiling. It
+  needs git and PowerShell 7 only: no Craft, no Python, no official Kdenlive.
+  It unpacks into `%LOCALAPPDATA%\Programs\Kdenlive-fork` (the tag is in
+  `fork-release.txt` there) and points the "Kdenlive (fork)" shortcut at that
+  copy. It refuses while a Kdenlive from that folder is running. On this PC
+  the shortcut then no longer points at `D:\CraftRoot\bin`; the next
+  `-Install` points it back.
+- A fresh PC needs one commit of `script/fork` only:
+  `git clone --depth 1 --filter=blob:none --sparse -b custom https://github.com/mr-yusuf-sal/kdenlive $HOME\kdenlive-fork; git -C $HOME\kdenlive-fork sparse-checkout set script/fork; & $HOME\kdenlive-fork\script\fork\build.ps1 -Download`.
+  Later updates only rerun the last command; the scripts are refreshed with
+  `git -C $HOME\kdenlive-fork fetch --depth 1 origin custom` +
+  `reset --hard FETCH_HEAD` (a shallow clone cannot pull a rebased branch).
+  The AI ses tools still need their venv on that PC (see below).
+
+### "build al" / "build alıp yükle"
+
+It means the tip of `custom` with our changes, never `-Update`. Check whether
+Actions already built it before compiling:
+
+1. `git status -sb` must show no `ahead` and a clean tree; otherwise run
+   `build.ps1 -Install`.
+2. If `gh release view custom-$(git rev-parse HEAD) --repo mr-yusuf-sal/kdenlive`
+   succeeds, run `build.ps1 -Download` (minutes, no compile; it installs the
+   newest release, which is that one while HEAD is the branch tip).
+3. If there is no release but
+   `gh run list --repo mr-yusuf-sal/kdenlive --workflow fork-release.yml --limit 3`
+   shows a run for that sha in progress, tell Yusuf the minutes left (the
+   run's usual length is in the note at the end of this section) and ask:
+   wait, or build locally now.
+4. Otherwise run `build.ps1 -Install`.
+
+On this PC, where Craft is installed, a local incremental build is 2 to 6
+minutes, so step 4 is often the faster answer to step 3's question.
 
 ## What the fork adds (all of it in `src/fork/`)
 
@@ -137,14 +183,21 @@ The remotes are `origin` (`mr-yusuf-sal/kdenlive`, the only push target) and
 
 `custom` has to stay a small stack of our commits on top of one upstream
 release tag. Move it to a newer tag only when Yusuf asks for the upstream
-Kdenlive update in those words:
+Kdenlive update in those words. Then:
 
-1. `git fetch upstream tag vX.Y.Z --no-tags`
-2. `git rebase --onto vX.Y.Z <old tag> custom`, resolve conflicts commit by commit.
-3. `script\fork\build.ps1 -Clean -Install`, run it, open a project.
-4. `git push --force-with-lease origin custom`. This is the only place a force
-   push is expected.
-5. Bump the gitlink in incapon, and change the tag named at the top of this file.
+1. Commit and push what is open, close the fork's Kdenlive, and run
+   `script\fork\build.ps1 -Update -Install` (add `-Detached` for the log).
+   It fetches upstream's tags, takes the newest stable one (`vX.Y.Z` with Z
+   below 70; KDE numbers betas `.80` and up), rebases `custom` onto it, pushes
+   with `--force-with-lease`, then installs the dependencies again and builds
+   from scratch. This is the only place a force push is expected.
+2. On a conflict the script stops before the push: resolve commit by commit
+   (`git rebase --continue`), push with `--force-with-lease`, run
+   `build.ps1 -Clean -Install`.
+3. Open a project in the new build, then bump the gitlink in incapon and
+   change the tag named at the top of this file.
+4. The push starts an Actions run with a new cache key, so that run downloads
+   every dependency again and takes longer than usual.
 
 Keep our changes easy to rebase: new code goes in new files under a directory
 of our own where it can, and an upstream file gets the smallest hook that calls
@@ -166,6 +219,9 @@ work left uncommitted is one rebase away from being lost.
 - If a push is rejected, say so and report the commit as local-only. Never
   rebase, stash or force to get around it (the upstream update above is the one
   exception).
+- Every push starts `.github/workflows/fork-release.yml`; a newer push cancels
+  the run of the older one.
 - The upstream GitHub mirror has no Actions workflows, so nothing is disabled
-  on the fork. If an upstream update brings a `.github/workflows` file, disable
-  it with `gh workflow disable`, do not edit it.
+  on the fork (checked with `gh workflow list --all`). If an upstream update
+  brings a `.github/workflows` file, disable it with `gh workflow disable`, do
+  not edit it.
